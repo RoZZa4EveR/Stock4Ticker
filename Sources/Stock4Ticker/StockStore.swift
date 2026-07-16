@@ -102,11 +102,12 @@ final class StockStore: ObservableObject {
     }
 
     // MARK: Private helpers
-
-    private func fetchStocks() async {
+     private func fetchStocks() async {
+        guard !isLoading else { return }
         dbg("fetchStocks – symboly: \(symbols)")
         guard !symbols.isEmpty else { return }
         isLoading = true
+        defer { isLoading = false }
         hasError = false
         errorMessage = nil
         do {
@@ -191,8 +192,9 @@ final class StockStore: ObservableObject {
         ud.set(showInMenuBar.rawValue, forKey: Keys.showInMenuBar)
     }
 
-    private func dbg(_ msg: String) {
-        let line = "\(Date()): \(msg)\n"
+    private func dbg(_ msg: @autoclosure () -> String) {
+        guard ProcessInfo.processInfo.environment["STOCK4TICKER_DEBUG_LOG"] == "1" else { return }
+        let line = "\(Date()): \(msg())\n"
         let url = URL(fileURLWithPath: "/tmp/stock4ticker.log")
         guard let data = line.data(using: .utf8) else { return }
         if FileManager.default.fileExists(atPath: url.path),

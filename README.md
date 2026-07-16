@@ -122,5 +122,6 @@ Launch at login is **not** stored here — it reflects the real `SMAppService.ma
 ### Debug log
 
 ```bash
+STOCK4TICKER_DEBUG_LOG=1 swift run
 tail -f /tmp/stock4ticker.log
 ```

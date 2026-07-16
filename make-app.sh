@@ -14,6 +14,7 @@ APP_VERSION="${APP_VERSION:-1.0.0}"
 echo "🔨 Building release..."
 swift build -c release
 
+
 echo "📦 Creating .app bundle..."
 rm -rf "$APP_DIR"
 mkdir -p "$CONTENTS/MacOS"

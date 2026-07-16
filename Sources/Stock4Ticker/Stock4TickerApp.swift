@@ -28,7 +28,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// (1 s) stacked NSView strhával a stavěl několikrát za sekundu (z $stocks
     /// i z dvou $isLoading přepnutí na fetch) a symboly by problikávaly.
     private var lastRenderSignature: String?
-
+    private var menuBarIconCache: [String: NSImage] = [:]
+  
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupStatusItem()
         setupPopover()
@@ -266,9 +267,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func menuBarIcon(for stock: Stock, size: CGFloat) -> NSImage {
         if let url = stock.logoURL,
            let img = LogoLoader.shared.image(for: url, onLoad: { [weak self] in self?.forceUpdateLabel() }) {
-            return menuBarBadge(img, size: size)
-        }
-        return monogramBadge(stock.symbol, size: size)
+           let key = "logo:\(url.absoluteString):\(Int(size.rounded()))"
+           if let cached = menuBarIconCache[key] { return cached }
+           let badge = menuBarBadge(img, size: size)
+           menuBarIconCache[key] = badge
+           return badge
+           }
+        let letter = String(stock.symbol.trimmingCharacters(in: .whitespaces).prefix(1)).uppercased()
+        let key = "mono:\(letter):\(Int(size.rounded()))"
+        if let cached = menuBarIconCache[key] { return cached }
+        let badge = monogramBadge(stock.symbol, size: size)
+        menuBarIconCache[key] = badge
+        return badge
     }
 
     private func makeAttrTitle(_ stock: Stock) -> NSAttributedString {
