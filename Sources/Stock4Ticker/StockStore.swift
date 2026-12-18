@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Combine
 import ServiceManagement
 
@@ -31,6 +31,11 @@ final class StockStore: ObservableObject {
     // MARK: Private
     private let service = TradingViewService.shared
     private var refreshTask: Task<Void, Never>?
+    private var wakeTask: Task<Void, Never>?
+    private var wakeObserver: NSObjectProtocol?
+    /// Nastaví se, když je potřeba nový fetch, ale jiný právě běží (např. přidání
+    /// symbolu během refreshe) — fetchStocks() pak po doběhnutí hned načte znovu.
+    private var refetchRequested = false
     private var started = false
     private var isLoadingSettings = false
     // Explicitní suite name zajistí persistenci jak při swift run, tak v .app bundlu
@@ -74,6 +79,7 @@ final class StockStore: ObservableObject {
         dbg("startRefreshing")
         Task { await fetchStocks() }
         rescheduleRefresh()
+        observeWake()
     }
 
     func refresh() {
@@ -85,7 +91,7 @@ final class StockStore: ObservableObject {
         let normalized = service.normalize(symbol.trimmingCharacters(in: .whitespaces))
         guard !normalized.isEmpty, !symbols.contains(normalized) else { return }
         symbols.append(normalized)
-        Task { await fetchStocks() }
+        requestFetch()
     }
 
     func removeSymbol(_ symbol: String) {
@@ -102,35 +108,81 @@ final class StockStore: ObservableObject {
     }
 
     // MARK: Private helpers
-     private func fetchStocks() async {
+    /// Spusť fetch hned, nebo — pokud jeden právě běží — hned po jeho doběhnutí.
+    private func requestFetch() {
+        if isLoading {
+            refetchRequested = true
+        } else {
+            Task { await fetchStocks() }
+        }
+    }
+
+    private func fetchStocks() async {
         guard !isLoading else { return }
-        dbg("fetchStocks – symboly: \(symbols)")
         guard !symbols.isEmpty else { return }
         isLoading = true
         defer { isLoading = false }
-        hasError = false
-        errorMessage = nil
+        repeat {
+            refetchRequested = false
+            await performFetch()
+        } while refetchRequested && !symbols.isEmpty
+    }
+
+    private func performFetch() async {
+        dbg("fetchStocks – symboly: \(symbols)")
+        let requested = symbols
         do {
-            let fetched = try await service.fetchQuotes(for: symbols)
+            let fetched = try await service.fetchQuotes(for: requested)
             dbg("OK: \(fetched.map { "\($0.symbol)=\($0.price)" })")
+            hasError = false
+            errorMessage = nil
             // Prázdná odpověď při neprázdném seznamu = nejspíš rate-limit (scanner
             // vrací HTTP 200 s prázdným polem při příliš častém dotazování, např. 1 s).
             // Nepřepisuj poslední dobrá data prázdnem — symboly by zmizely z lišty.
             if fetched.isEmpty {
                 dbg("prázdná odpověď – ponechávám poslední data")
-            } else {
-                stocks = fetched
-                lastUpdated = Date()
-                if let encoded = try? JSONEncoder().encode(fetched) {
-                    ud.set(encoded, forKey: Keys.cachedQuotes)
-                }
+                return
+            }
+            // Sloučení s předchozími daty: symbol, který v odpovědi chybí (selhal
+            // jeho trh, nebo ho scanner nevrátil), si nechá poslední známou hodnotu.
+            // Iterujeme přes aktuální `symbols` — mezitím mohl být symbol odebrán.
+            stocks = symbols.compactMap { sym in
+                fetched.first { Self.matches($0, sym) } ?? stocks.first { Self.matches($0, sym) }
+            }
+            lastUpdated = Date()
+            if let encoded = try? JSONEncoder().encode(stocks) {
+                ud.set(encoded, forKey: Keys.cachedQuotes)
             }
         } catch {
             dbg("CHYBA: \(error)")
             hasError = true
             errorMessage = error.localizedDescription
         }
-        isLoading = false
+    }
+
+    private static func matches(_ stock: Stock, _ symbol: String) -> Bool {
+        stock.fullSymbol == symbol || stock.fullSymbol.hasSuffix(":\(symbol)")
+    }
+
+    // Po probuzení z režimu spánku jsou data stará. Chvíli počkej, než se
+    // obnoví síť (Wi-Fi se připojuje pár sekund), pak načti a restartuj timer.
+    private func observeWake() {
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleWake() }
+        }
+    }
+
+    private func handleWake() {
+        dbg("didWake – refresh za 3 s")
+        wakeTask?.cancel()
+        wakeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, !Task.isCancelled else { return }
+            self.requestFetch()
+            self.rescheduleRefresh()
+        }
     }
 
     private func rescheduleRefresh() {

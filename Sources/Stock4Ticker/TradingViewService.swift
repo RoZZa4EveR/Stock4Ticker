@@ -116,18 +116,33 @@ final class TradingViewService: @unchecked Sendable {
             groups[market, default: []].append(sym)
         }
 
-        // Fetch each group concurrently
+        // Fetch each group concurrently. Chyba jednoho trhu nesmí shodit ostatní,
+        // ale když selžou všechny, chybu propaguj — jinak by výpadek sítě vypadal
+        // jako prázdná (rate-limit) odpověď a UI by nikdy neukázalo offline stav.
         var all: [Stock] = []
-        try await withThrowingTaskGroup(of: [Stock].self) { group in
+        var firstError: Error?
+        var succeeded = 0
+        await withTaskGroup(of: Result<[Stock], Error>.self) { group in
             for (market, syms) in groups {
                 group.addTask {
-                    (try? await self.scannerFetch(symbols: syms, market: market)) ?? []
+                    do {
+                        return .success(try await self.scannerFetch(symbols: syms, market: market))
+                    } catch {
+                        return .failure(error)
+                    }
                 }
             }
-            for try await stocks in group {
-                all.append(contentsOf: stocks)
+            for await result in group {
+                switch result {
+                case .success(let stocks):
+                    all.append(contentsOf: stocks)
+                    succeeded += 1
+                case .failure(let error):
+                    if firstError == nil { firstError = error }
+                }
             }
         }
+        if succeeded == 0, let firstError { throw firstError }
 
         // Preserve caller's original order.
         // Match normalized symbol OR a bare symbol that resolves to "EXCHANGE:SYM"
